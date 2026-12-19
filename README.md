@@ -114,6 +114,12 @@ sql-studio-update
 nix shell nixpkgs#sql-studio
 ```
 
+## Scoop
+
+```bash
+scoop install sql-studio
+```
+
 ## Docker
 
 A Docker image of SQL Studio is available on [Docker Hub](https://hub.docker.com/r/frectonz/sql-studio). The following is an example of how to run SQL Studio with the Postgres driver on port `3030`.
