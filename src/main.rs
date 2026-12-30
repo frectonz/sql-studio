@@ -5357,37 +5357,68 @@ mod helpers {
             String(x) => serde_json::json!(x),
             Guid(x) => serde_json::json!(x),
             Binary(x) => serde_json::json!(x),
-            Numeric(x) => serde_json::json!(x.map(|x| x.value())),
+            Numeric(x) => serde_json::json!(x.map(|x| mssql_decimal(x.value(), x.scale()))),
             Xml(x) => serde_json::json!(x.map(|x| x.to_string())),
-            DateTime(x) => serde_json::json!(x.map(|x| format!(
-                "{} days and {} second fragments",
-                x.days(),
-                x.seconds_fragments()
-            ))),
-            SmallDateTime(x) => serde_json::json!(x.map(|x| format!(
-                "{} days and {} second fragments",
-                x.days(),
-                x.seconds_fragments()
-            ))),
-            Time(x) => serde_json::json!(x.map(|x| format!(
-                "{} increments and {} scale",
-                x.increments(),
-                x.scale()
-            ))),
-            Date(x) => serde_json::json!(x.map(|x| format!("{} days", x.days()))),
-            DateTime2(x) => serde_json::json!(x.map(|x| format!(
-                "{} days, {} increments and {} scale",
-                x.date().days(),
-                x.time().increments(),
-                x.time().scale()
-            ))),
-            DateTimeOffset(x) => serde_json::json!(x.map(|x| format!(
-                "{} days, {} increments, {} scale and {} offset",
-                x.datetime2().date().days(),
-                x.datetime2().time().increments(),
-                x.datetime2().time().scale(),
-                x.offset()
-            ))),
+            DateTime(x) => serde_json::json!(x.and_then(|x| {
+                // 1/300 of a second, SQL Server shows them rounded to milliseconds
+                let millis = (u64::from(x.seconds_fragments()) * 10 + 1) / 3;
+                let date = mssql_date(1900, x.days().into())?;
+                Some(format!("{date} {}", mssql_time(millis, 3)))
+            })),
+            SmallDateTime(x) => serde_json::json!(x.and_then(|x| {
+                // despite the name these are the minutes since midnight
+                let minutes = u64::from(x.seconds_fragments());
+                let date = mssql_date(1900, x.days().into())?;
+                Some(format!("{date} {}", mssql_time(minutes * 60, 0)))
+            })),
+            Time(x) => serde_json::json!(x.map(|x| mssql_time(x.increments(), x.scale()))),
+            Date(x) => serde_json::json!(x.and_then(|x| mssql_date(1, x.days().into()))),
+            DateTime2(x) => serde_json::json!(x.and_then(|x| {
+                let date = mssql_date(1, x.date().days().into())?;
+                let time = mssql_time(x.time().increments(), x.time().scale());
+                Some(format!("{date} {time}"))
+            })),
+            DateTimeOffset(x) => serde_json::json!(x.and_then(|x| {
+                // the date and the time are in UTC, SQL Server shows the local ones
+                let (utc, offset) = (x.datetime2(), i64::from(x.offset()));
+                let scale = utc.time().scale();
+                let minute = 60 * 10i64.pow(scale.into());
+                let day = 24 * 60 * minute;
+                let local = utc.time().increments() as i64 + offset * minute;
+
+                let date = mssql_date(1, i64::from(utc.date().days()) + local.div_euclid(day))?;
+                let time = mssql_time(local.rem_euclid(day) as u64, scale);
+                let sign = if offset < 0 { '-' } else { '+' };
+                let (hours, minutes) = (offset.abs() / 60, offset.abs() % 60);
+                Some(format!("{date} {time} {sign}{hours:02}:{minutes:02}"))
+            })),
+        }
+    }
+
+    fn mssql_decimal(value: i128, scale: u8) -> String {
+        let scale = scale as usize;
+        let sign = if value < 0 { "-" } else { "" };
+        let digits = format!("{:01$}", value.unsigned_abs(), scale + 1);
+        let (int, frac) = digits.split_at(digits.len() - scale);
+        let point = if scale == 0 { "" } else { "." };
+        format!("{sign}{int}{point}{frac}")
+    }
+
+    fn mssql_date(first_year: i32, days: i64) -> Option<String> {
+        let first_day = chrono::NaiveDate::from_ymd_opt(first_year, 1, 1)?;
+        let date = first_day.checked_add_signed(chrono::TimeDelta::try_days(days)?)?;
+        Some(date.to_string())
+    }
+
+    /// `increments` are units of 10^-`scale` seconds since midnight.
+    fn mssql_time(increments: u64, scale: u8) -> String {
+        let second = 10u64.pow(scale.into());
+        let (s, frac) = (increments / second, increments % second);
+        let time = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+        if scale == 0 {
+            time
+        } else {
+            format!("{time}.{frac:0width$}", width = scale as usize)
         }
     }
 }
